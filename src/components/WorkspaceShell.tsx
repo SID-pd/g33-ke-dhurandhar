@@ -1,19 +1,24 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import {
   BookOpen,
   Bot,
   Home,
   KeyRound,
-  LogIn,
-  LogOut,
   MessageSquare,
   Plus,
+  User,
 } from 'lucide-react';
-import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
-import { AuthModal } from '@/components/AuthModal';
+import { isSupabaseConfigured } from '@/lib/supabase/client';
+import {
+  loadSavedRoomie,
+  saveRoomie,
+  subscribeRoomie,
+  type RoomieName,
+} from '@/lib/roomie';
+import { WhoAreYouModal } from '@/components/WhoAreYouModal';
 import { ByokSettingsModal } from '@/components/ByokSettingsModal';
 import { NotesLibrary } from '@/components/NotesLibrary';
 import { AITutorTab } from '@/components/AITutorTab';
@@ -55,6 +60,19 @@ const FALLBACK_SUBJECTS: Subject[] = [
   },
 ];
 
+interface WorkspaceResponse {
+  configured: boolean;
+  subjects: Subject[];
+  activeSubjectId: string | null;
+  notes: NoteItem[];
+  flashcards: FlashcardItem[];
+  quizzes: QuizItem[];
+  tutorMessages: TutorMessage[];
+  roomMessages: RoomMessage[];
+}
+
+const emptySubscribe = () => () => {};
+
 export function WorkspaceShell() {
   const [activeTab, setActiveTab] = useState<'library' | 'tutor' | 'chat'>('library');
   const [subjects, setSubjects] = useState<Subject[]>(FALLBACK_SUBJECTS);
@@ -67,10 +85,18 @@ export function WorkspaceShell() {
   const [roomMessages, setRoomMessages] = useState<RoomMessage[]>([]);
 
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
-  const [userId, setUserId] = useState<string | null>(null);
-  const [userName, setUserName] = useState('Member');
+  const isHydrated = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+  const roomieName = useSyncExternalStore(
+    subscribeRoomie,
+    loadSavedRoomie,
+    () => null
+  );
 
-  const [authOpen, setAuthOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [byokOpen, setByokOpen] = useState(false);
   const [newSubjectName, setNewSubjectName] = useState('');
   const [creatingSubject, setCreatingSubject] = useState(false);
@@ -80,183 +106,68 @@ export function WorkspaceShell() {
   const activeSubject =
     subjects.find((s) => s.id === activeSubjectId) || subjects[0] || FALLBACK_SUBJECTS[0];
 
-  const loadSessionAndSubjects = useCallback(async () => {
-    if (!configured) return;
-    const supabase = createClient();
-
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (user) {
-      setUserId(user.id);
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('display_name')
-        .eq('id', user.id)
-        .maybeSingle();
-      setUserName(
-        profile?.display_name ||
-          (user.user_metadata?.display_name as string | undefined) ||
-          user.email?.split('@')[0] ||
-          'Member'
-      );
-    } else {
-      setUserId(null);
-      setUserName('Guest');
-    }
-
-    const { data: subRows } = await supabase
-      .from('subjects')
-      .select('*')
-      .order('created_at', { ascending: true });
-
-    if (subRows && subRows.length > 0) {
-      setSubjects(subRows as Subject[]);
-      setActiveSubjectId((prev) =>
-        subRows.some((s) => s.id === prev) ? prev : subRows[0].id
-      );
-    }
-  }, [configured]);
+  const handleSelectRoomie = useCallback((name: RoomieName) => {
+    saveRoomie(name);
+    setPickerOpen(false);
+  }, []);
 
   useEffect(() => {
     if (!configured) return;
     let cancelled = false;
     (async () => {
-      const supabase = createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      try {
+        const querySubject = activeSubjectId.startsWith('demo-') ? '' : activeSubjectId;
+        const url = querySubject
+          ? `/api/workspace?subjectId=${encodeURIComponent(querySubject)}`
+          : '/api/workspace';
+        const res = await fetch(url);
+        if (!res.ok) return;
+        const data = (await res.json()) as WorkspaceResponse;
+        if (cancelled || !data.configured) return;
 
-      if (cancelled) return;
-      if (user) {
-        setUserId(user.id);
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('display_name')
-          .eq('id', user.id)
-          .maybeSingle();
-        if (!cancelled) {
-          setUserName(
-            profile?.display_name ||
-              (user.user_metadata?.display_name as string | undefined) ||
-              user.email?.split('@')[0] ||
-              'Member'
-          );
+        if (data.subjects.length > 0) {
+          setSubjects(data.subjects);
+          if (data.activeSubjectId && data.activeSubjectId !== activeSubjectId) {
+            setActiveSubjectId(data.activeSubjectId);
+          }
         }
-      } else {
-        setUserId(null);
-        setUserName('Guest');
-      }
-
-      const { data: subRows } = await supabase
-        .from('subjects')
-        .select('*')
-        .order('created_at', { ascending: true });
-
-      if (!cancelled && subRows && subRows.length > 0) {
-        setSubjects(subRows as Subject[]);
-        setActiveSubjectId((prev) =>
-          subRows.some((s) => s.id === prev) ? prev : subRows[0].id
-        );
+        setNotes(data.notes || []);
+        setFlashcards(data.flashcards || []);
+        setQuizzes(data.quizzes || []);
+        setTutorMessages(data.tutorMessages || []);
+        setRoomMessages(data.roomMessages || []);
+      } catch {
+        // Ignore transient network errors
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [configured]);
-
-  useEffect(() => {
-    if (!configured || !activeSubjectId || activeSubjectId.startsWith('demo-')) return;
-    let cancelled = false;
-    (async () => {
-      const supabase = createClient();
-
-      const [notesRes, cardsRes, quizRes] = await Promise.all([
-        supabase
-          .from('notes')
-          .select('*')
-          .eq('subject_id', activeSubjectId)
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('flashcards')
-          .select('*')
-          .eq('subject_id', activeSubjectId)
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('quizzes')
-          .select('*')
-          .eq('subject_id', activeSubjectId)
-          .order('created_at', { ascending: false }),
-      ]);
-
-      if (cancelled) return;
-      if (notesRes.data) setNotes(notesRes.data as NoteItem[]);
-      if (cardsRes.data) setFlashcards(cardsRes.data as FlashcardItem[]);
-      if (quizRes.data) setQuizzes(quizRes.data as QuizItem[]);
-
-      if (userId) {
-        const [tutorRes, roomRes] = await Promise.all([
-          supabase
-            .from('tutor_messages')
-            .select('*')
-            .eq('subject_id', activeSubjectId)
-            .order('created_at', { ascending: true }),
-          supabase
-            .from('room_messages')
-            .select('*')
-            .eq('subject_id', activeSubjectId)
-            .order('created_at', { ascending: true }),
-        ]);
-        if (cancelled) return;
-        if (tutorRes.data) setTutorMessages(tutorRes.data as TutorMessage[]);
-        if (roomRes.data) setRoomMessages(roomRes.data as RoomMessage[]);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [configured, activeSubjectId, userId, refreshTick]);
+  }, [configured, activeSubjectId, refreshTick]);
 
   const triggerSubjectRefresh = useCallback(() => {
     setRefreshTick((t) => t + 1);
   }, []);
 
-  async function handleSignOut() {
-    const supabase = createClient();
-    await supabase.auth.signOut();
-    setUserId(null);
-    setTutorMessages([]);
-    setRoomMessages([]);
-  }
-
   async function handleCreateSubject(e: React.FormEvent) {
     e.preventDefault();
-    if (!userId) {
-      setAuthOpen(true);
+    if (!roomieName) {
+      setPickerOpen(true);
       return;
     }
     const clean = newSubjectName.trim();
     if (!clean) return;
     setCreatingSubject(true);
     try {
-      const slug = clean
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/(^-|-$)/g, '');
-      const supabase = createClient();
-      const { data } = await supabase
-        .from('subjects')
-        .insert({
-          slug: slug || `topic-${Date.now()}`,
-          name: clean,
-          created_by: userId,
-        })
-        .select()
-        .single();
-      if (data) {
-        setSubjects((prev) => [...prev, data as Subject]);
-        setActiveSubjectId(data.id);
+      const res = await fetch('/api/subjects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: clean }),
+      });
+      const data = (await res.json()) as { subject?: Subject };
+      if (res.ok && data.subject) {
+        setSubjects((prev) => [...prev, data.subject!]);
+        setActiveSubjectId(data.subject.id);
         setNewSubjectName('');
       }
     } finally {
@@ -329,23 +240,18 @@ export function WorkspaceShell() {
             <span className="hidden md:inline">Keys</span>
           </button>
 
-          {userId ? (
-            <button
-              onClick={handleSignOut}
-              className="flex items-center gap-1.5 rounded-xl border border-slate-900/10 bg-white/70 px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-white dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 dark:hover:bg-white/10"
-            >
-              <LogOut className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-              <span>{userName}</span>
-            </button>
-          ) : (
-            <button
-              onClick={() => setAuthOpen(true)}
-              className="flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
-            >
-              <LogIn className="h-3.5 w-3.5" />
-              Sign in
-            </button>
-          )}
+          <button
+            onClick={() => setPickerOpen(true)}
+            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
+              roomieName
+                ? 'border border-slate-900/10 bg-white/70 text-slate-800 hover:bg-white dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 dark:hover:bg-white/10'
+                : 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white'
+            }`}
+            title="Switch member"
+          >
+            <User className="h-3.5 w-3.5" />
+            <span>{roomieName || 'Who are you?'}</span>
+          </button>
         </div>
       </header>
 
@@ -405,8 +311,8 @@ export function WorkspaceShell() {
               notes={notes}
               flashcards={flashcards}
               quizzes={quizzes}
-              isAuthenticated={Boolean(userId)}
-              onRequireAuth={() => setAuthOpen(true)}
+              roomieName={roomieName}
+              onRequireIdentity={() => setPickerOpen(true)}
               onRefresh={triggerSubjectRefresh}
               selectedNoteId={selectedNoteId}
               onSelectNote={setSelectedNoteId}
@@ -417,8 +323,8 @@ export function WorkspaceShell() {
             <AITutorTab
               subject={activeSubject}
               messages={tutorMessages}
-              isAuthenticated={Boolean(userId)}
-              onRequireAuth={() => setAuthOpen(true)}
+              roomieName={roomieName}
+              onSelectRoomie={handleSelectRoomie}
               onMessagesChange={setTutorMessages}
               onOpenCitation={(noteId) => {
                 setActiveTab('library');
@@ -432,10 +338,8 @@ export function WorkspaceShell() {
               subject={activeSubject}
               messages={roomMessages}
               onMessagesChange={setRoomMessages}
-              userId={userId}
-              userName={userName}
-              isAuthenticated={Boolean(userId)}
-              onRequireAuth={() => setAuthOpen(true)}
+              roomieName={roomieName}
+              onSelectRoomie={handleSelectRoomie}
               onOpenNote={(noteId) => {
                 setActiveTab('library');
                 setSelectedNoteId(noteId);
@@ -446,11 +350,15 @@ export function WorkspaceShell() {
         </main>
       </div>
 
-      <AuthModal
-        open={authOpen}
-        onClose={() => setAuthOpen(false)}
-        onSuccess={loadSessionAndSubjects}
-      />
+      {isHydrated && (
+        <WhoAreYouModal
+          open={pickerOpen || !roomieName}
+          currentName={roomieName}
+          canClose={Boolean(roomieName)}
+          onClose={() => setPickerOpen(false)}
+          onSelect={handleSelectRoomie}
+        />
+      )}
       {byokOpen && <ByokSettingsModal onClose={() => setByokOpen(false)} />}
     </div>
   );

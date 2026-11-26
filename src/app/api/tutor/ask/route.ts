@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { createServiceClient } from '@/lib/supabase/server';
 import { extractByokFromHeaders, runAIWaterfall } from '@/lib/ai/router';
 import { generateEmbedding } from '@/lib/ai/embeddings';
+import { resolveRequestRoomieName } from '@/lib/roomie';
 import type { Citation } from '@/lib/types';
 
 export const maxDuration = 60;
@@ -17,19 +18,13 @@ interface HybridHit {
 
 export async function POST(req: NextRequest) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: 'Please sign in to ask the Shared AI Tutor.' }, { status: 401 });
-    }
+    const supabase = createServiceClient();
 
     const body = (await req.json()) as {
       subjectId?: string;
       question?: string;
       hinglishMode?: boolean;
+      authorName?: string;
       imageBase64?: { mimeType: string; data: string };
     };
 
@@ -45,25 +40,14 @@ export async function POST(req: NextRequest) {
     }
 
     const byok = extractByokFromHeaders(req.headers);
-
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('display_name')
-      .eq('id', user.id)
-      .maybeSingle();
-
-    const authorName =
-      profile?.display_name ||
-      (user.user_metadata?.display_name as string | undefined) ||
-      user.email?.split('@')[0] ||
-      'Roomie';
+    const authorName = resolveRequestRoomieName(req.headers, body.authorName);
 
     // Save the user's question in the shared AI Tutor thread
     const { data: userMsg } = await supabase
       .from('tutor_messages')
       .insert({
         subject_id: subjectId,
-        author_id: user.id,
+        author_id: null,
         author_name: authorName,
         role: 'user',
         content: question || '[Uploaded a question photo]',
@@ -162,7 +146,7 @@ export async function POST(req: NextRequest) {
       .from('tutor_messages')
       .insert({
         subject_id: subjectId,
-        author_id: user.id,
+        author_id: null,
         author_name: 'G-33 Tutor',
         role: 'assistant',
         content: aiResponse.text,

@@ -1,19 +1,23 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { BookmarkPlus, Lock, MessageSquare, Send } from 'lucide-react';
-import { createClient } from '@/lib/supabase/client';
+import { BookmarkPlus, MessageSquare, Send, User } from 'lucide-react';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import { buildByokHeaders } from '@/lib/byok';
+import {
+  ROOMIE_OPTIONS,
+  buildRoomieHeaders,
+  type RoomieName,
+} from '@/lib/roomie';
 import type { RoomMessage, Subject } from '@/lib/types';
 
 interface RoomieChatTabProps {
   subject: Subject;
   messages: RoomMessage[];
   onMessagesChange: React.Dispatch<React.SetStateAction<RoomMessage[]>>;
-  userId: string | null;
-  userName: string;
-  isAuthenticated: boolean;
-  onRequireAuth: () => void;
+  roomieName: RoomieName | null;
+  onSelectRoomie: (name: RoomieName) => void;
   onOpenNote: (noteId: string) => void;
   onNoteSaved: () => void;
 }
@@ -22,10 +26,8 @@ export function RoomieChatTab({
   subject,
   messages,
   onMessagesChange,
-  userId,
-  userName,
-  isAuthenticated,
-  onRequireAuth,
+  roomieName,
+  onSelectRoomie,
   onOpenNote,
   onNoteSaved,
 }: RoomieChatTabProps) {
@@ -34,18 +36,19 @@ export function RoomieChatTab({
   const [savingId, setSavingId] = useState<string | null>(null);
   const [onlineMembers, setOnlineMembers] = useState<string[]>([]);
   const endRef = useRef<HTMLDivElement>(null);
+  const channelRef = useRef<RealtimeChannel | null>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
 
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!roomieName || !isSupabaseConfigured() || subject.id.startsWith('demo-')) return;
     const supabase = createClient();
 
     const channel = supabase
       .channel(`room-${subject.id}`, {
-        config: { presence: { key: userId || userName } },
+        config: { presence: { key: roomieName } },
       })
       .on(
         'postgres_changes',
@@ -62,6 +65,13 @@ export function RoomieChatTab({
           );
         }
       )
+      .on('broadcast', { event: 'new_message' }, (payload) => {
+        const newMsg = payload.payload as RoomMessage | undefined;
+        if (!newMsg?.id) return;
+        onMessagesChange((prev) =>
+          prev.some((m) => m.id === newMsg.id) ? prev : [...prev, newMsg]
+        );
+      })
       .on('presence', { event: 'sync' }, () => {
         const state = channel.presenceState<{ name: string }>();
         const names = Object.values(state)
@@ -72,60 +82,74 @@ export function RoomieChatTab({
       })
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
-          await channel.track({ name: userName });
+          await channel.track({ name: roomieName });
         }
       });
 
+    channelRef.current = channel;
+
     return () => {
+      channelRef.current = null;
       supabase.removeChannel(channel);
     };
-  }, [isAuthenticated, subject.id, userId, userName, onMessagesChange]);
+  }, [roomieName, subject.id, onMessagesChange]);
 
-  if (!isAuthenticated) {
+  if (!roomieName) {
     return (
       <div className="spatial-glass flex h-full flex-col items-center justify-center rounded-3xl p-8 text-center">
         <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-900/[0.06] text-slate-700 ring-1 ring-slate-900/10 dark:bg-white/[0.06] dark:text-slate-300 dark:ring-white/10">
-          <Lock className="h-5 w-5" />
+          <User className="h-5 w-5" />
         </div>
         <h3 className="text-base font-medium text-slate-900 dark:text-white">
-          G-33 Ke Dhurandhar Chat
+          Who are you?
         </h3>
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          Sign in to join the group chat.
+          Select your name to continue to G-33 Ke Dhurandhar Chat.
         </p>
-        <button
-          onClick={onRequireAuth}
-          className="mt-5 rounded-xl bg-slate-900 px-5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
-        >
-          Sign in
-        </button>
+        <div className="mt-5 flex flex-wrap justify-center gap-2">
+          {ROOMIE_OPTIONS.map((name) => (
+            <button
+              key={name}
+              onClick={() => onSelectRoomie(name)}
+              className="rounded-xl bg-slate-900 px-5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
+            >
+              {name}
+            </button>
+          ))}
+        </div>
       </div>
     );
   }
 
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
-    if (!draft.trim() || !userId) return;
+    if (!draft.trim() || !roomieName) return;
     setSending(true);
     const text = draft.trim();
     setDraft('');
     try {
-      const supabase = createClient();
-      const { data } = await supabase
-        .from('room_messages')
-        .insert({
-          subject_id: subject.id,
-          author_id: userId,
-          author_name: userName,
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...buildRoomieHeaders(roomieName),
+        },
+        body: JSON.stringify({
+          subjectId: subject.id,
           content: text,
-          message_type: 'chat',
-        })
-        .select()
-        .single();
-      if (data) {
+          authorName: roomieName,
+        }),
+      });
+      const data = (await res.json()) as { message?: RoomMessage };
+      if (res.ok && data.message) {
         onMessagesChange((prev) =>
-          prev.some((m) => m.id === data.id) ? prev : [...prev, data as RoomMessage]
+          prev.some((m) => m.id === data.message!.id) ? prev : [...prev, data.message!]
         );
+        await channelRef.current?.send({
+          type: 'broadcast',
+          event: 'new_message',
+          payload: data.message,
+        });
       }
     } finally {
       setSending(false);
@@ -140,11 +164,13 @@ export function RoomieChatTab({
         headers: {
           'Content-Type': 'application/json',
           ...buildByokHeaders(),
+          ...buildRoomieHeaders(roomieName),
         },
         body: JSON.stringify({
           subjectId: subject.id,
           title: `Note by ${msg.author_name}`,
           sourceType: 'text',
+          authorName: roomieName,
           content: msg.content,
         }),
       });
@@ -177,7 +203,7 @@ export function RoomieChatTab({
           </div>
         ) : (
           messages.map((msg) => {
-            const isMine = msg.author_id === userId;
+            const isMine = msg.author_name === roomieName;
             if (msg.message_type === 'note_alert') {
               return (
                 <div
@@ -237,7 +263,7 @@ export function RoomieChatTab({
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="Message..."
+          placeholder={`Message as ${roomieName}...`}
           className="flex-1 rounded-xl border border-slate-900/10 bg-white/70 px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 outline-none focus:border-slate-900/25 dark:border-white/10 dark:bg-white/[0.04] dark:text-white dark:placeholder-slate-500 dark:focus:border-white/25"
         />
         <button

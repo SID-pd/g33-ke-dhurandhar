@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { createServiceClient } from '@/lib/supabase/server';
 import { extractByokFromHeaders, runAIWaterfall } from '@/lib/ai/router';
+import { resolveRequestRoomieName } from '@/lib/roomie';
 import type { QuizQuestion } from '@/lib/types';
 
 export const maxDuration = 60;
@@ -12,19 +13,13 @@ interface GeneratedQuizPayload {
 
 export async function POST(req: NextRequest) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: 'Please sign in to generate a quiz.' }, { status: 401 });
-    }
+    const supabase = createServiceClient();
 
     const body = (await req.json()) as {
       subjectId?: string;
       noteId?: string;
       count?: number;
+      authorName?: string;
     };
 
     if (!body.subjectId) {
@@ -74,17 +69,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'AI returned invalid quiz format.' }, { status: 500 });
     }
 
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('display_name')
-      .eq('id', user.id)
-      .maybeSingle();
-
-    const authorName =
-      profile?.display_name ||
-      (user.user_metadata?.display_name as string | undefined) ||
-      user.email?.split('@')[0] ||
-      'Roomie';
+    const authorName = resolveRequestRoomieName(req.headers, body.authorName);
 
     const { data: quiz, error: insertErr } = await supabase
       .from('quizzes')
@@ -93,7 +78,7 @@ export async function POST(req: NextRequest) {
         note_id: body.noteId || null,
         title: parsed.title || `${notes[0].title} Practice Quiz`,
         questions: parsed.questions,
-        created_by: user.id,
+        created_by: null,
         author_name: authorName,
       })
       .select()

@@ -16,6 +16,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { buildByokHeaders } from '@/lib/byok';
+import { buildRoomieHeaders, type RoomieName } from '@/lib/roomie';
 import type { FlashcardItem, NoteItem, QuizItem, SourceType, Subject } from '@/lib/types';
 
 interface NotesLibraryProps {
@@ -23,8 +24,8 @@ interface NotesLibraryProps {
   notes: NoteItem[];
   flashcards: FlashcardItem[];
   quizzes: QuizItem[];
-  isAuthenticated: boolean;
-  onRequireAuth: () => void;
+  roomieName: RoomieName | null;
+  onRequireIdentity: () => void;
   onRefresh: () => void;
   selectedNoteId: string | null;
   onSelectNote: (noteId: string | null) => void;
@@ -44,8 +45,8 @@ export function NotesLibrary({
   notes,
   flashcards,
   quizzes,
-  isAuthenticated,
-  onRequireAuth,
+  roomieName,
+  onRequireIdentity,
   onRefresh,
   selectedNoteId,
   onSelectNote,
@@ -94,8 +95,8 @@ export function NotesLibrary({
 
   async function handleIngest(e: React.FormEvent) {
     e.preventDefault();
-    if (!isAuthenticated) {
-      onRequireAuth();
+    if (!roomieName) {
+      onRequireIdentity();
       return;
     }
     setUploading(true);
@@ -109,10 +110,14 @@ export function NotesLibrary({
         fd.append('subjectId', subject.id);
         fd.append('title', title);
         fd.append('sourceType', sourceType);
+        fd.append('authorName', roomieName);
         fd.append('file', file);
         res = await fetch('/api/notes/ingest', {
           method: 'POST',
-          headers: buildByokHeaders(),
+          headers: {
+            ...buildByokHeaders(),
+            ...buildRoomieHeaders(roomieName),
+          },
           body: fd,
         });
       } else {
@@ -121,11 +126,13 @@ export function NotesLibrary({
           headers: {
             'Content-Type': 'application/json',
             ...buildByokHeaders(),
+            ...buildRoomieHeaders(roomieName),
           },
           body: JSON.stringify({
             subjectId: subject.id,
             title,
             sourceType,
+            authorName: roomieName,
             sourceUrl: sourceType === 'youtube' || sourceType === 'link' ? sourceUrl : undefined,
             content: sourceType === 'text' ? content : undefined,
           }),
@@ -149,8 +156,8 @@ export function NotesLibrary({
   }
 
   async function handleGenerateQuiz(noteId?: string) {
-    if (!isAuthenticated) {
-      onRequireAuth();
+    if (!roomieName) {
+      onRequireIdentity();
       return;
     }
     setGeneratingQuiz(true);
@@ -160,8 +167,14 @@ export function NotesLibrary({
         headers: {
           'Content-Type': 'application/json',
           ...buildByokHeaders(),
+          ...buildRoomieHeaders(roomieName),
         },
-        body: JSON.stringify({ subjectId: subject.id, noteId, count: 5 }),
+        body: JSON.stringify({
+          subjectId: subject.id,
+          noteId,
+          count: 5,
+          authorName: roomieName,
+        }),
       });
       const data = (await res.json()) as { quiz?: QuizItem; error?: string };
       if (!res.ok || !data.quiz) {
@@ -231,7 +244,7 @@ export function NotesLibrary({
             {generatingQuiz ? 'Building...' : 'New Quiz'}
           </button>
           <button
-            onClick={() => (isAuthenticated ? setShowAdd(true) : onRequireAuth())}
+            onClick={() => (roomieName ? setShowAdd(true) : onRequireIdentity())}
             className="flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
           >
             <Plus className="h-3.5 w-3.5" />

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { createServiceClient } from '@/lib/supabase/server';
 import { extractByokFromHeaders, runAIWaterfall } from '@/lib/ai/router';
 import { generateEmbeddingsBatch } from '@/lib/ai/embeddings';
+import { resolveRequestRoomieName } from '@/lib/roomie';
 import {
   chunkText,
   extractImageNotes,
@@ -31,15 +32,7 @@ function parseJsonSafely<T>(raw: string): T | null {
 
 export async function POST(req: NextRequest) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: 'Please sign in to add study material.' }, { status: 401 });
-    }
-
+    const supabase = createServiceClient();
     const byok = extractByokFromHeaders(req.headers);
     const contentType = req.headers.get('content-type') || '';
 
@@ -49,6 +42,7 @@ export async function POST(req: NextRequest) {
     let sourceUrl: string | null = null;
     let rawText = '';
     let storagePath: string | null = null;
+    let authorName = resolveRequestRoomieName(req.headers);
 
     if (contentType.includes('multipart/form-data')) {
       const formData = await req.formData();
@@ -56,6 +50,7 @@ export async function POST(req: NextRequest) {
       title = String(formData.get('title') || '').trim();
       sourceType = (String(formData.get('sourceType') || 'pdf') as SourceType);
       sourceUrl = formData.get('sourceUrl') ? String(formData.get('sourceUrl')).trim() : null;
+      authorName = resolveRequestRoomieName(req.headers, formData.get('authorName'));
       const textField = formData.get('content') ? String(formData.get('content')).trim() : '';
       const file = formData.get('file') as File | null;
 
@@ -64,7 +59,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: 'File must be under 10 MB.' }, { status: 400 });
         }
         const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const uploadPath = `${user.id}/${Date.now()}-${safeName}`;
+        const uploadPath = `${authorName.toLowerCase()}/${Date.now()}-${safeName}`;
         const arrayBuf = await file.arrayBuffer();
         const { error: uploadErr } = await supabase.storage
           .from('study-uploads')
@@ -100,12 +95,14 @@ export async function POST(req: NextRequest) {
         sourceType?: SourceType;
         sourceUrl?: string;
         content?: string;
+        authorName?: string;
       };
       subjectId = body.subjectId || '';
       title = (body.title || '').trim();
       sourceType = body.sourceType || 'text';
       sourceUrl = body.sourceUrl?.trim() || null;
       rawText = (body.content || '').trim();
+      authorName = resolveRequestRoomieName(req.headers, body.authorName);
     }
 
     if (!subjectId) {
@@ -159,23 +156,11 @@ export async function POST(req: NextRequest) {
       // Fallback gracefully if AI keys aren't configured or temporarily throttled
     }
 
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('display_name')
-      .eq('id', user.id)
-      .maybeSingle();
-
-    const authorName =
-      profile?.display_name ||
-      (user.user_metadata?.display_name as string | undefined) ||
-      user.email?.split('@')[0] ||
-      'Roomie';
-
     const { data: note, error: noteErr } = await supabase
       .from('notes')
       .insert({
         subject_id: subjectId,
-        author_id: user.id,
+        author_id: null,
         author_name: authorName,
         title,
         source_type: sourceType,
@@ -217,7 +202,7 @@ export async function POST(req: NextRequest) {
           subject_id: subjectId,
           question: fc.question,
           answer: fc.answer,
-          created_by: user.id,
+          created_by: null,
         }))
       );
     }
@@ -225,7 +210,7 @@ export async function POST(req: NextRequest) {
     // Notify roommates in the subject's Roomie Chat so nobody feels left out
     await supabase.from('room_messages').insert({
       subject_id: subjectId,
-      author_id: user.id,
+      author_id: null,
       author_name: authorName,
       content: `${authorName} added "${title}" (${sourceType.toUpperCase()}) to the Notes Library!`,
       message_type: 'note_alert',

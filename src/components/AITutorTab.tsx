@@ -3,15 +3,20 @@
 import { useState, useRef, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Bot, ImagePlus, Send, Lock, BookMarked } from 'lucide-react';
+import { Bot, ImagePlus, Send, User, BookMarked } from 'lucide-react';
 import { buildByokHeaders } from '@/lib/byok';
+import {
+  ROOMIE_OPTIONS,
+  buildRoomieHeaders,
+  type RoomieName,
+} from '@/lib/roomie';
 import type { Subject, TutorMessage } from '@/lib/types';
 
 interface AITutorTabProps {
   subject: Subject;
   messages: TutorMessage[];
-  isAuthenticated: boolean;
-  onRequireAuth: () => void;
+  roomieName: RoomieName | null;
+  onSelectRoomie: (name: RoomieName) => void;
   onMessagesChange: (messages: TutorMessage[]) => void;
   onOpenCitation: (noteId: string) => void;
 }
@@ -19,8 +24,8 @@ interface AITutorTabProps {
 export function AITutorTab({
   subject,
   messages,
-  isAuthenticated,
-  onRequireAuth,
+  roomieName,
+  onSelectRoomie,
   onMessagesChange,
   onOpenCitation,
 }: AITutorTabProps) {
@@ -35,22 +40,27 @@ export function AITutorTab({
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, asking]);
 
-  if (!isAuthenticated) {
+  if (!roomieName) {
     return (
       <div className="spatial-glass flex h-full flex-col items-center justify-center rounded-3xl p-8 text-center">
         <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-900/[0.06] text-slate-700 ring-1 ring-slate-900/10 dark:bg-white/[0.06] dark:text-slate-300 dark:ring-white/10">
-          <Lock className="h-5 w-5" />
+          <User className="h-5 w-5" />
         </div>
-        <h3 className="text-base font-medium text-slate-900 dark:text-white">Tutor</h3>
+        <h3 className="text-base font-medium text-slate-900 dark:text-white">Who are you?</h3>
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          Sign in to ask questions and view shared threads.
+          Select your name to continue to the shared Tutor.
         </p>
-        <button
-          onClick={onRequireAuth}
-          className="mt-5 rounded-xl bg-slate-900 px-5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
-        >
-          Sign in
-        </button>
+        <div className="mt-5 flex flex-wrap justify-center gap-2">
+          {ROOMIE_OPTIONS.map((name) => (
+            <button
+              key={name}
+              onClick={() => onSelectRoomie(name)}
+              className="rounded-xl bg-slate-900 px-5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
+            >
+              {name}
+            </button>
+          ))}
+        </div>
       </div>
     );
   }
@@ -87,11 +97,13 @@ export function AITutorTab({
         headers: {
           'Content-Type': 'application/json',
           ...buildByokHeaders(),
+          ...buildRoomieHeaders(roomieName),
         },
         body: JSON.stringify({
           subjectId: subject.id,
           question: qText,
           hinglishMode,
+          authorName: roomieName,
           imageBase64: imgPayload,
         }),
       });

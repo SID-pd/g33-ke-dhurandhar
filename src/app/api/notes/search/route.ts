@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient, isSupabaseServerConfigured } from '@/lib/supabase/server';
+import { createServiceClient, isSupabaseServerConfigured } from '@/lib/supabase/server';
 import { generateEmbedding } from '@/lib/ai/embeddings';
 import { extractByokFromHeaders } from '@/lib/ai/router';
 
@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ results: [] });
   }
 
-  const supabase = await createClient();
+  const supabase = createServiceClient();
   const queryEmbedding = await generateEmbedding(q, 'RETRIEVAL_QUERY', byok.geminiKey);
 
   const { data: chunkHits, error } = await supabase.rpc('hybrid_search_chunks', {
